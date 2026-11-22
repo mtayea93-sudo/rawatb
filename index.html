@@ -136,6 +136,7 @@ tfoot td{font-weight:800;border-top:2px solid var(--stroke);border-bottom:none;c
     <button class="btn btn-p btn-block" id="auth-btn" onclick="doLogin()">دخول</button>
     <p class="muted" id="auth-hint" style="margin-top:12px"></p>
   </div>
+  <div id="auth-places"></div>
 </div>
 
 <div id="app" class="hidden">
@@ -199,6 +200,7 @@ let SESS = null;
 const SESS_KEY = 'rawatb_sess';
 function isOwner() { return !SESS || SESS.role === 'owner'; }
 function myPlaceId() { return (SESS && SESS.role === 'place') ? SESS.placeId : null; }
+function myPlace() { return (DB.places || []).find(p => p.id === myPlaceId()) || null; }
 /* الموظفين اللي الجلسة الحالية شايفاهم — المالك يشوف الكل، يوزر المكان يشوف مكانه بس */
 function myEmps() { const pid = myPlaceId(); return pid ? DB.employees.filter(e => e.placeId === pid) : DB.employees; }
 function myEmp(id) { return myEmps().find(e => e.id === id); }
@@ -208,10 +210,12 @@ function myPays() {
   const ids = {}; myEmps().forEach(e => { ids[e.id] = 1; });
   return DB.pays.filter(p => p.placeId === pid || (ids[p.empId] && !p.placeId));
 }
-function sessSave() { try { sessionStorage.setItem(SESS_KEY, JSON.stringify(SESS || { role: 'owner' })); } catch (e) {} }
+/* الجلسة بتتخزن في localStorage (مش sessionStorage) عشان تفضل شغالة بعد قفل المتصفح —
+   وده كمان اللي بيمنع الجهاز إنه يدخل تلقائي كمالك ويبين بيانات كل الأماكن */
+function sessSave() { try { localStorage.setItem(SESS_KEY, JSON.stringify(SESS || { role: 'owner' })); } catch (e) {} }
 function sessRestore() {
   try {
-    const s = JSON.parse(sessionStorage.getItem(SESS_KEY) || 'null');
+    const s = JSON.parse(localStorage.getItem(SESS_KEY) || 'null');
     if (!s) return null;
     if (s.role === 'owner') return { role: 'owner' };
     const pl = (DB.places || []).find(x => x.id === s.placeId);
@@ -219,7 +223,7 @@ function sessRestore() {
     return null;
   } catch (e) { return null; }
 }
-function sessClear() { try { sessionStorage.removeItem(SESS_KEY); } catch (e) {} }
+function sessClear() { try { localStorage.removeItem(SESS_KEY); } catch (e) {} }
 function save() { localStorage.setItem(LS_KEY, JSON.stringify(DB)); cloudPush(); }
 
 /* ===================== السحابة (Firebase RTDB) ===================== */
@@ -266,6 +270,22 @@ function cloudMerge(remote) {
     if (!lp) { DB.pays.push(rp); n++; }
     else if ((rp.updatedAt || 0) > (lp.updatedAt || 0)) { Object.assign(lp, rp); n++; }
   });
+  /* الأماكن واليوزرز: حذف الأماكن المحذوفة + دمج/تحديث الباقي بالنسخة الأحدث من السحابة */
+  const rpd = ((remote.settings || {}).placesDel) || [];
+  if (rpd.length) { const b = DB.places.length; DB.places = DB.places.filter(p => !rpd.includes(p.id)); n += b - DB.places.length; }
+  if (Array.isArray(remote.places)) {
+    const lm = {}; DB.places.forEach(p => { if (p && p.id) lm[p.id] = p; });
+    remote.places.forEach(rp => {
+      if (!rp || !rp.id) return;
+      const ex = lm[rp.id];
+      if (!ex) { DB.places.push(rp); n++; }
+      else if (JSON.stringify(ex) !== JSON.stringify(rp)) {
+        const i = DB.places.findIndex(x => x.id === rp.id);
+        if (i > -1) DB.places[i] = rp;
+        n++;
+      }
+    });
+  }
   if (remote.settings && (remote.settings.updatedAt || 0) > (DB.settings.updatedAt || 0)) {
     const keepHash = DB.settings.passHash;
     DB.settings = Object.assign({}, DB.settings, remote.settings);
@@ -336,11 +356,17 @@ function cloudSessionWatch() {
       CLOUD.started = true;
       try { await cloudAttach(); } catch (e) { CLOUD.ready = false; CLOUD.started = false; cloudStatusUI(); return; }
       if (!ME_IN) {
-        ME_IN = true;
-        /* رجّع الجلسة اللي كانت شغالة على الجهاز ده — يوزر مكان يرجع مكانه، والمالك يرجع مالك */
-        SESS = sessRestore() || { role: 'owner' };
-        toast('☁️ اتصلنا بالسحابة تلقائيًا — بياناتك بتتزامن لحظيًا على كل الأجهزة', 'ok');
-        boot();
+        /* رجّع الجلسة اللي كانت شغالة على الجهاز ده — يوزر مكان يرجع مكانه، والمالك يرجع مالك.
+           ممنوع الدخول التلقائي كمالك لو مفيش جلسة محفوظة — الجهاز يفضل في شاشة الدخول */
+        const sv = sessRestore();
+        if (sv) {
+          ME_IN = true;
+          SESS = sv;
+          toast('☁️ اتصلنا بالسحابة تلقائيًا — بياناتك بتتزامن لحظيًا على كل الأجهزة', 'ok');
+          boot();
+        } else {
+          cloudStatusUI(); showAuth();
+        }
       }
     });
   } catch (e) {}
@@ -455,6 +481,14 @@ function showAuth() {
     $('#auth-hint').textContent = '';
   }
   setTimeout(() => $('#pw').focus(), 50);
+  /* لوجوهات الأماكن اللي عندها لوجو — بتظهر تحت الفورم */
+  const apl = $('#auth-places');
+  if (apl) {
+    const pls = (DB.places || []).filter(p => p.logo);
+    apl.innerHTML = pls.length ? `<div style="display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:18px;max-width:380px">
+      ${pls.map(p => `<div style="text-align:center"><img src="${p.logo}" alt="" style="width:52px;height:52px;border-radius:16px;border:1.5px solid var(--stroke);object-fit:cover;background:var(--card)"><div style="font-size:.66rem;color:var(--muted);margin-top:4px;max-width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</div></div>`).join('')}
+    </div>` : '';
+  }
 }
 
 /* ===================== الهوية والشكل ===================== */
@@ -467,7 +501,8 @@ function applyTheme() {
   document.querySelector('meta[name=theme-color]').setAttribute('content', hex);
   document.title = s.appName;
   $('#appname').textContent = s.appName;
-  $('#logo').src = s.logo || 'icons/icon-192.png';
+  const mp0 = myPlace();
+  $('#logo').src = (SESS && SESS.role === 'place' && mp0 && mp0.logo) ? mp0.logo : (s.logo || 'icons/icon-192.png');
   $('#sig-text').textContent = s.sig || '';
 }
 
@@ -480,8 +515,8 @@ const TABS = [
   ['set', '⚙️ الإعدادات'],
   ['panel', '🎛️ الأماكن']
 ];
-/* يوزر المكان يشوف شغله بس — من غير إعدادات ولا لوحة تحكم */
-function visibleTabs() { return isOwner() ? TABS : TABS.filter(([k]) => !['set', 'panel'].includes(k)); }
+/* يوزر المكان يشوف شغله بس + تبويب «مكاني» لإعدادات مكانه (لوجو/اسم/يوزرز) */
+function visibleTabs() { return isOwner() ? TABS : TABS.filter(([k]) => !['set', 'panel'].includes(k)).concat([['myplace', '🏢 مكاني']]); }
 function boot() {
   applyTheme();
   $('#auth').classList.add('hidden');
@@ -493,7 +528,10 @@ function boot() {
 function renderTabs() {
   const tabs = visibleTabs();
   if (!tabs.some(([k]) => k === CUR.tab)) CUR.tab = 'home';
-  const who = (SESS && SESS.role === 'place') ? `🏢 ${esc(SESS.placeName)} · ${esc(SESS.user)}` : '👑 المالك';
+  const mpW = myPlace();
+  const who = (SESS && SESS.role === 'place')
+    ? `${mpW && mpW.logo ? `<img src="${mpW.logo}" alt="" style="width:17px;height:17px;border-radius:50%;vertical-align:-4px">` : '🏢'} ${esc(SESS.placeName)} · ${esc(SESS.user)}`
+    : '👑 المالك';
   $('#tabs').innerHTML = tabs.map(([k, l]) =>
     `<button class="${CUR.tab === k ? 'on' : ''}" onclick="go('${k}')">${l}</button>`).join('') +
     `<span class="chip" style="margin-inline-start:auto;font-size:.68rem">${who}</span>`;
@@ -508,6 +546,10 @@ function render() {
   else if (CUR.tab === 'report') m.innerHTML = vReport();
   else if (CUR.tab === 'set') { if (!isOwner()) { CUR.tab = 'home'; m.innerHTML = vHome(); return; } m.innerHTML = vSet(); }
   else if (CUR.tab === 'panel') { if (!isOwner()) { CUR.tab = 'home'; m.innerHTML = vHome(); return; } m.innerHTML = vPanel(); }
+  else if (CUR.tab === 'myplace') {
+    if (isOwner() || !myPlace()) { CUR.tab = 'home'; m.innerHTML = vHome(); return; }
+    m.innerHTML = vMyPlace();
+  }
 }
 
 /* ===================== الرئيسية ===================== */
@@ -1538,7 +1580,7 @@ function vPanel() {
       const count = DB.employees.filter(e => e.placeId === pl.id).length;
       return `<div style="border:1.5px solid var(--stroke);border-radius:14px;padding:14px;margin-bottom:12px;background:var(--bg2)">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-          <b style="font-size:1rem">🏢 ${esc(pl.name)}</b>
+          <b style="font-size:1rem">${pl.logo ? `<img src="${pl.logo}" alt="" style="width:24px;height:24px;border-radius:8px;vertical-align:-6px;border:1px solid var(--stroke)"> ` : '🏢 '}${esc(pl.name)}</b>
           <span style="display:flex;gap:6px;align-items:center">
             <span class="chip">${count} موظف</span>
             <span class="chip">${(pl.users || []).length} يوزر</span>
@@ -1600,7 +1642,115 @@ function plDel(placeId) {
   if (!confirm('تحذف مكان «' + pl.name + '»' + (count ? ' — فيه ' + count + ' موظف هيتحولوا لـ«بدون مكان» (مش هيتحذفوا)' : '') + '؟')) return;
   DB.employees.forEach(e => { if (e.placeId === placeId) { e.placeId = null; e.updatedAt = Date.now(); } });
   DB.places = DB.places.filter(x => x.id !== placeId);
+  /* سجل الحذف عشان باقي الأجهزة تمسح المكان برضه عند المزامنة */
+  DB.settings.placesDel = [...((DB.settings && DB.settings.placesDel) || []), placeId].slice(-200);
   save(); render(); toast('اتحذف المكان');
+}
+
+/* ===================== إعدادات المكان (تبويب «مكاني» ليوزر المكان) ===================== */
+function vMyPlace() {
+  const pl = myPlace(); if (!pl) return '';
+  return `
+  <div class="card">
+    <h3>🏢 إعدادات مكاني — ${esc(pl.name)}</h3>
+    <p class="muted" style="font-size:.78rem;margin-bottom:12px">اللي بتعدله هنا بيظهر لكل يوزرز المكان على كل الأجهزة.</p>
+    <div class="field"><label>اسم المكان</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="inp" id="mp-name" value="${esc(pl.name)}" style="flex:1;min-width:160px" onkeydown="if(event.key==='Enter'){event.preventDefault();mpSaveName()}">
+        <button class="btn btn-p btn-sm" onclick="mpSaveName()">💾 حفظ الاسم</button>
+      </div>
+    </div>
+    <div class="field" style="margin-bottom:0"><label>لوجو المكان (بيبان فوق في الهيدر بدل اللوجو العام)</label>
+      <div style="display:flex;gap:12px;align-items:center">
+        <div class="qrprev" onclick="$('#mp-logo-file').click()">${pl.logo ? `<img src="${pl.logo}" alt="logo">` : '<span>اضغط لرفع لوجو</span>'}</div>
+        <div><input type="file" id="mp-logo-file" accept="image/*" class="hidden" onchange="mpLogoChosen(this)">
+        ${pl.logo ? '<button class="btn btn-danger btn-sm" onclick="mpLogoClear()">مسح اللوجو</button>' : '<span class="muted" style="font-size:.72rem">صورة صغيرة بيفضل — بيتصغّر تلقائيًا</span>'}</div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h3>👤 يوزرز المكان</h3>
+    <p class="muted" style="font-size:.75rem;margin-bottom:10px">اليوزرز دول بيدخلوا على بيانات المكان ده بس — ابعتهم لحد شغلك.</p>
+    ${(pl.users || []).length ? pl.users.map((u, i) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;border:1px solid var(--stroke);border-radius:10px;padding:7px 12px;margin-bottom:6px">
+        <span>👤 <b>${esc(u.user)}</b>${u.user === SESS.user ? ' <span class="chip" style="background:var(--acc-soft);color:var(--acc)">أنت</span>' : ''}</span>
+        <button class="btn btn-danger btn-sm" onclick="mpDelUser(${i})">حذف اليوزر</button>
+      </div>`).join('') : '<div class="muted" style="font-size:.78rem;margin-bottom:8px">لسه مفيش يوزرز تانيين للمكان ده 👇</div>'}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <input class="inp" id="mp-un" placeholder="اسم المستخدم — مثال: ahmed2" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter'){event.preventDefault();mpAddUser()}">
+      <input class="inp" id="mp-pw" type="password" placeholder="كلمة المرور" style="flex:1;min-width:110px" onkeydown="if(event.key==='Enter'){event.preventDefault();mpAddUser()}">
+      <button class="btn btn-p btn-sm" onclick="mpAddUser()">➕ يوزر</button>
+    </div>
+  </div>
+  <div class="card">
+    <h3>👀 إزاي النظام بيعزل البيانات؟</h3>
+    <p class="muted" style="font-size:.8rem;line-height:2">
+    1. حسابك بيشوف موظفين ورواتب وتقارير <b>مكانك بس</b> — ميعرفش يفتح بيانات مكان تاني.<br>
+    2. الاسم واللوجو واليوزرز اللي بتعدلهم هنا بيظهروا لكل أجهزة المكان.<br>
+    3. لو نسيت كلمة المرور أو عايز صلاحيات أكتر — كلم المالك (صاحب العمل).</p>
+  </div>`;
+}
+async function mpSaveName() {
+  const pl = myPlace(); if (!pl) return;
+  const v = ($('#mp-name').value || '').trim();
+  if (!v) return toast('اكتب اسم المكان الأول', 'err');
+  pl.name = v;
+  if (SESS && SESS.role === 'place') { SESS.placeName = v; sessSave(); }
+  save(); applyTheme(); renderTabs(); render();
+  toast('✅ اتحفظ اسم المكان');
+}
+function mpLogoChosen(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return;
+  if (f.size > 5 * 1024 * 1024) return toast('الصورة كبيرة أوي — اختار صورة أصغر من 5 ميجا', 'err');
+  const r = new FileReader();
+  r.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      /* تصغير تلقائي لـ 256px عشان المزامنة تفضل خفيفة */
+      const max = 256;
+      const sc = Math.min(1, max / Math.max(img.width, img.height, 1));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(img.width * sc));
+      cv.height = Math.max(1, Math.round(img.height * sc));
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      const pl = myPlace(); if (!pl) return;
+      pl.logo = cv.toDataURL('image/png');
+      save(); applyTheme(); renderTabs(); render();
+      toast('✅ اترفع اللوجو');
+    };
+    img.onerror = () => toast('الصورة دي مش شغالة — جرّب صورة تانية', 'err');
+    img.src = r.result;
+  };
+  r.readAsDataURL(f);
+}
+function mpLogoClear() {
+  const pl = myPlace(); if (!pl || !pl.logo) return;
+  if (!confirm('تمسح لوجو المكان؟')) return;
+  delete pl.logo;
+  save(); applyTheme(); renderTabs(); render();
+  toast('اتمسح اللوجو');
+}
+async function mpAddUser() {
+  const pl = myPlace(); if (!pl) return;
+  const un = ($('#mp-un').value || '').trim().toLowerCase().replace(/\s+/g, '');
+  const pw = $('#mp-pw').value;
+  if (!un) return toast('اكتب اسم المستخدم', 'err');
+  if (un === 'admin') return toast('«admin» محجوز للمالك — اختار اسم تاني', 'err');
+  if (pw.length < 4) return toast('كلمة المرور 4 حروف على الأقل', 'err');
+  let taken = false;
+  (DB.places || []).forEach(p => (p.users || []).forEach(u => { if (u.user === un) taken = true; }));
+  if (taken) return toast('الاسم ده مستخدم already — اختار اسم تاني', 'err');
+  pl.users = pl.users || [];
+  pl.users.push({ user: un, hash: await hash(un + '::' + pw) });
+  save(); render();
+  toast('✅ اتعمل اليوزر — ابعه لصاحبه: ' + un);
+}
+function mpDelUser(i) {
+  const pl = myPlace(); if (!pl || !pl.users[i]) return;
+  if (pl.users[i].user === SESS.user) return toast('مش تقدر تمسح اليوزر اللي داخل بيه — المالك هو اللي يقدر', 'err');
+  if (!confirm('تحذف يوزر «' + pl.users[i].user + '»؟ مش هيعرف يدخل تاني.')) return;
+  pl.users.splice(i, 1);
+  save(); render();
+  toast('اتحذف اليوزر');
 }
 
 /* ===================== تشغيل ===================== */
