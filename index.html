@@ -537,6 +537,9 @@ function renderTabs() {
     `<span class="chip" style="margin-inline-start:auto;font-size:.68rem">${who}</span>`;
 }
 function go(tab) { CUR.tab = tab; CUR.empPage = null; CUR.payEmp = null; renderTabs(); render(); window.scrollTo({ top: 0 }); }
+/* عداد زيارات الموقع: بيعد كل مرة الصفحة تتفتح (محلي على الجهاز) */
+window.RAWATB_VISITS = (function(){try{var v=JSON.parse(localStorage.getItem('rawatb_visits')||'null')||{total:0,today:0,day:'',first:''};var d=new Date();var day=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');if(v.day!==day){v.today=0;v.day=day}v.total=(v.total||0)+1;v.today=(v.today||0)+1;if(!v.first)v.first=d.toISOString();localStorage.setItem('rawatb_visits',JSON.stringify(v));return v}catch(e){return{total:0,today:0,first:''}}})();
+
 function render() {
   const m = $('#main');
   if (CUR.empPage) { m.innerHTML = vEmpProfile(CUR.empPage); return; }
@@ -1568,7 +1571,16 @@ function wipeAll() {
 /* ===================== لوحة التحكم — الأماكن واليوزرز ===================== */
 function vPanel() {
   const places = DB.places || [];
+  const vv = window.RAWATB_VISITS || { total: 0, today: 0 };
   return `
+  <div class="card">
+    <h3>👀 زيارات الموقع</h3>
+    <div class="statgrid">
+      <div class="stat"><span>مرات فتح الموقع (الجهاز ده)</span><b>${vv.total}</b></div>
+      <div class="stat"><span>زيارة النهاردة (الجهاز ده)</span><b>${vv.today}</b></div>
+    </div>
+    <p class="muted" style="font-size:.72rem;margin-top:8px">العدّاد محلي على مستوى الجهاز — كل جهاز بيعد زياراته لوحده.</p>
+  </div>
   <div class="card">
     <h3>🎛️ لوحة التحكم — الأماكن واليوزرز</h3>
     <p class="muted" style="font-size:.78rem;margin-bottom:14px">كل مكان (شركة/فرع) ليه موظفين ويوزرز خاصين — اللي بيدخل بيوزر مكان <b>ميشوفش أي حاجة غير بيانات مكانه</b>. أنت كمالك تشوف وتتحكم في كل حاجة.</p>
